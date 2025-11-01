@@ -16,7 +16,6 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
-// import { ActivityIndicator } from "react-native-web";
 
 const COLLECTORS = ["John Doe", "Jane Smith", "Mike Johnson", "Sarah Williams"];
 const ALCOHOL_OPS = ["+ve", "-ve", "NA"];
@@ -25,16 +24,17 @@ const STORAGE_KEYS = {
   DEDUCTIONS: "@deductions",
   BATCHES: "@batches",
   PENDING_SYNC: "@pending_sync",
+  LAST_SYNC: "@last_sync",
 };
 
-// Google Sheets API endpoint (you'll add this after setting up the sheet)
+// Google Sheets API endpoint
 const SHEETS_API_URL =
   "https://script.google.com/macros/s/AKfycbzJdhpHD8FRDGH4xSmi737pB5E_yy257qLB8MwtUPutevk8yJcKgp30j0H0yZjfmQ_8ig/exec";
 
 export default function App() {
   const [collections, setCollections] = useState([]);
   const [deductions, setDeductions] = useState([]);
-  const [batches, setBatches] = useState({}); // { batchName: { dispatched: boolean } }
+  const [batches, setBatches] = useState({});
   const [pendingSync, setPendingSync] = useState([]);
   const [isOnline, setIsOnline] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -69,32 +69,139 @@ export default function App() {
 
   // Load data on mount
   useEffect(() => {
-    setLoader(true);
-    loadLocalData();
-    setupNetworkListener();
+    initializeApp();
   }, []);
 
+  // Initialize app - load local data first, then sync if online
+  const initializeApp = async () => {
+    setLoader(true);
+    await loadLocalData();
+    await setupNetworkListener();
+    
+    // Check if we need to fetch from sheets
+    const needsSync = await checkIfNeedsSync();
+    if (needsSync) {
+      await fetchFromSheets();
+    }
+    
+    setLoader(false);
+  };
+
+  // Check if app needs to sync (no pending changes)
+  const checkIfNeedsSync = async () => {
+    try {
+      const pendingData = await AsyncStorage.getItem(STORAGE_KEYS.PENDING_SYNC);
+      const pending = pendingData ? JSON.parse(pendingData) : [];
+      
+      // Only fetch if there are no pending changes
+      return pending.length === 0 && isOnline;
+    } catch (error) {
+      console.error("Error checking sync status:", error);
+      return false;
+    }
+  };
+
+  // Fetch data from Google Sheets
+  const fetchFromSheets = async () => {
+    if (!isOnline) {
+      console.log("Offline - skipping fetch");
+      return;
+    }
+
+    try {
+      console.log("Fetching data from Google Sheets...");
+      const response = await fetch(SHEETS_API_URL, {
+        method: "GET",
+        headers: { "Content-Type": "application/json" },
+      });
+
+      if (response.ok) {
+        const data = await response.json();
+        
+        if (data.success) {
+          // Process collections
+          const fetchedCollections = data.collections.map(c => ({
+            BUID: c.BUID || c["BUID"],
+            collectorName: c["Collector Name"] || c.collectorName,
+            arrivalTime: c["Arrival Time"] || c.arrivalTime,
+            quantity: parseFloat(c.Quantity || c.quantity || 0),
+            CLR: parseFloat(c.CLR || -1),
+            FAT: parseFloat(c.FAT || -1),
+            SNF: parseFloat(c.SNF || -1),
+            water: parseFloat(c.Water || c.water || -1),
+            alcohol: c.Alcohol || c.alcohol || "NA",
+            MBRT: parseFloat(c.MBRT || -1),
+            Batch: c.Batch || "",
+            timestamp: c.Timestamp || c.timestamp,
+          }));
+
+          // Process deductions
+          const fetchedDeductions = data.deductions.map(d => ({
+            id: d.ID || d.id,
+            batch: d.Batch || d.batch,
+            reason: d.Reason || d.reason,
+            quantity: parseFloat(d.Quantity || d.quantity || 0),
+            timestamp: d.Timestamp || d.timestamp,
+          }));
+
+          // Process batches
+          const fetchedBatches = {};
+          data.batches.forEach(b => {
+            const batchName = b["Batch Name"] || b.batch;
+            const dispatched = (b.Dispatched || b.dispatched) === "YES" || 
+                             (b.Dispatched || b.dispatched) === true;
+            fetchedBatches[batchName] = { dispatched };
+          });
+
+          // Update state and storage
+          setCollections(fetchedCollections);
+          setDeductions(fetchedDeductions);
+          setBatches(fetchedBatches);
+
+          await saveLocalData(STORAGE_KEYS.COLLECTIONS, fetchedCollections);
+          await saveLocalData(STORAGE_KEYS.DEDUCTIONS, fetchedDeductions);
+          await saveLocalData(STORAGE_KEYS.BATCHES, fetchedBatches);
+          await AsyncStorage.setItem(STORAGE_KEYS.LAST_SYNC, new Date().toISOString());
+
+          console.log("Data fetched successfully:", {
+            collections: fetchedCollections.length,
+            deductions: fetchedDeductions.length,
+            batches: Object.keys(fetchedBatches).length,
+          });
+        }
+      }
+    } catch (error) {
+      console.error("Error fetching from sheets:", error);
+      // Don't show error to user, just use local data
+    }
+  };
+
   // Network listener
-  const setupNetworkListener = () => {
-    const unsubscribe = NetInfo.addEventListener((state) => {
+  const setupNetworkListener = async () => {
+    const unsubscribe = NetInfo.addEventListener(async (state) => {
       setIsOnline(state.isConnected);
+      
       if (state.isConnected) {
-        syncPendingData();
+        // First sync pending changes
+        await syncPendingData();
+        
+        // Then fetch latest data if no pending changes
+        const pending = await AsyncStorage.getItem(STORAGE_KEYS.PENDING_SYNC);
+        const pendingArray = pending ? JSON.parse(pending) : [];
+        if (pendingArray.length === 0) {
+          await fetchFromSheets();
+        }
       }
     });
-    setLoader(false);
+    
     return unsubscribe;
   };
 
   // Load local data
   const loadLocalData = async () => {
     try {
-      const collectionsData = await AsyncStorage.getItem(
-        STORAGE_KEYS.COLLECTIONS
-      );
-      const deductionsData = await AsyncStorage.getItem(
-        STORAGE_KEYS.DEDUCTIONS
-      );
+      const collectionsData = await AsyncStorage.getItem(STORAGE_KEYS.COLLECTIONS);
+      const deductionsData = await AsyncStorage.getItem(STORAGE_KEYS.DEDUCTIONS);
       const batchesData = await AsyncStorage.getItem(STORAGE_KEYS.BATCHES);
       const pendingData = await AsyncStorage.getItem(STORAGE_KEYS.PENDING_SYNC);
 
@@ -181,10 +288,6 @@ export default function App() {
     setPendingSync(updatedPending);
     await saveLocalData(STORAGE_KEYS.PENDING_SYNC, updatedPending);
 
-    // if (isOnline) {
-    //   syncPendingData();
-    // }
-
     resetForm();
     setShowAddModal(false);
     Alert.alert("Success", "Collection added successfully");
@@ -235,10 +338,6 @@ export default function App() {
     setPendingSync(updatedPending);
     await saveLocalData(STORAGE_KEYS.PENDING_SYNC, updatedPending);
 
-    // if (isOnline) {
-    //   syncPendingData();
-    // }
-
     resetForm();
     setShowEditModal(false);
     setEditingCollection(null);
@@ -272,10 +371,6 @@ export default function App() {
     setPendingSync(updatedPending);
     await saveLocalData(STORAGE_KEYS.PENDING_SYNC, updatedPending);
 
-    // if (isOnline) {
-    //   syncPendingData();
-    // }
-
     setDeductionForm({ reason: "", quantity: "" });
     setShowDeductionModal(false);
     setSelectedBatch(null);
@@ -304,16 +399,13 @@ export default function App() {
     ];
     setPendingSync(updatedPending);
     await saveLocalData(STORAGE_KEYS.PENDING_SYNC, updatedPending);
-
-    // if (isOnline) {
-    //   syncPendingData();
-    // }
   };
 
   // Sync pending data with Google Sheets
   const syncPendingData = async () => {
     console.log("Syncing pending data...", pendingSync);
     if (pendingSync.length === 0) return;
+    
     setLoader(true);
 
     try {
@@ -327,11 +419,28 @@ export default function App() {
         setPendingSync([]);
         await saveLocalData(STORAGE_KEYS.PENDING_SYNC, []);
         Alert.alert("Success", "Data synced with Google Sheets");
+        
+        // After successful sync, fetch latest data
+        await fetchFromSheets();
       }
     } catch (error) {
       console.error("Sync error:", error);
+      Alert.alert("Error", "Failed to sync data. Will retry when online.");
     }
+    
     setLoader(false);
+  };
+
+  // Manual refresh handler
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    await loadLocalData();
+    
+    if (isOnline && pendingSync.length === 0) {
+      await fetchFromSheets();
+    }
+    
+    setRefreshing(false);
   };
 
   // Calculate batch totals
@@ -402,10 +511,12 @@ export default function App() {
           onPress={() => {
             if (isOnline) {
               syncPendingData();
+            } else {
+              Alert.alert("Offline", "Cannot sync while offline");
             }
           }}
         >
-          <Text style={styles.fabText}>SYNC</Text>
+          <Text style={styles.syncButtonText}>SYNC</Text>
         </TouchableOpacity>
         <Text style={styles.headerTitle}>Milk Collection Tracker</Text>
         <View style={styles.statusBar}>
@@ -428,7 +539,9 @@ export default function App() {
 
       {/* Tabs */}
       {loader ? (
-        <Text style={styles.activityIndicator}>Loading...</Text>
+        <View style={styles.loaderContainer}>
+          <Text style={styles.loaderText}>Loading...</Text>
+        </View>
       ) : (
         <>
           <View style={styles.tabs}>
@@ -469,7 +582,7 @@ export default function App() {
             refreshControl={
               <RefreshControl
                 refreshing={refreshing}
-                onRefresh={loadLocalData}
+                onRefresh={handleRefresh}
               />
             }
           >
@@ -478,7 +591,7 @@ export default function App() {
                 {Object.keys(batchTotals).length === 0 ? (
                   <Text style={styles.emptyText}>No batches yet</Text>
                 ) : (
-                  Object.entries(batchTotals).map(([batch, data]) => (
+                  Object.entries(batchTotals).reverse().map(([batch, data]) => (
                     <View key={batch} style={styles.batchCard}>
                       <View style={styles.batchHeader}>
                         <Text style={styles.batchName}>Batch: {batch}</Text>
@@ -545,7 +658,7 @@ export default function App() {
                 {collections.length === 0 ? (
                   <Text style={styles.emptyText}>No collections yet</Text>
                 ) : (
-                  collections.map((collection) => (
+                  collections.reverse().map((collection) => (
                     <View key={collection.BUID} style={styles.collectionCard}>
                       <View style={styles.collectionHeader}>
                         <Text style={styles.buid}>{collection.BUID}</Text>
@@ -1143,20 +1256,23 @@ const styles = StyleSheet.create({
   syncButton: {
     position: "absolute",
     right: 20,
-    bottom: 20,
-    paddingHorizontal: 20,
-    paddingVertical: 10,
-    width: "fit-content",
-    height: "fit-content",
-    borderRadius: 30,
-    backgroundColor: "#ff8181ff",
+    top: 50,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 20,
+    backgroundColor: "#FF5252",
     justifyContent: "center",
     alignItems: "center",
-    elevation: 5,
+    elevation: 3,
     shadowColor: "#000",
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.3,
     shadowRadius: 4,
+  },
+  syncButtonText: {
+    fontSize: 14,
+    color: "#fff",
+    fontWeight: "bold",
   },
   cancelBtn: {
     backgroundColor: "#f5f5f5",
@@ -1176,9 +1292,15 @@ const styles = StyleSheet.create({
     fontWeight: "bold",
     fontSize: 16,
   },
-  activityIndicator: {
+  loaderContainer: {
     flex: 1,
     justifyContent: "center",
     alignItems: "center",
+    backgroundColor: "#f5f5f5",
+  },
+  loaderText: {
+    fontSize: 18,
+    color: "#666",
+    marginTop: 10,
   },
 });
