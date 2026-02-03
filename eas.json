@@ -12,6 +12,12 @@
       "distribution": "internal"
     },
     "production": {
+      "ios": {
+        "buildType": "release"
+      },
+      "android": {
+        "buildType": "app-bundle"
+      },
       "autoIncrement": true
     }
   },
