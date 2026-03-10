@@ -164,7 +164,7 @@ export default function App() {
           await saveLocalData(STORAGE_KEYS.BATCHES, fetchedBatches);
           await AsyncStorage.setItem(
             STORAGE_KEYS.LAST_SYNC,
-            new Date().toISOString()
+            new Date().toISOString(),
           );
 
           // console.log("Data fetched successfully:", {
@@ -205,10 +205,10 @@ export default function App() {
   const loadLocalData = async () => {
     try {
       const collectionsData = await AsyncStorage.getItem(
-        STORAGE_KEYS.COLLECTIONS
+        STORAGE_KEYS.COLLECTIONS,
       );
       const deductionsData = await AsyncStorage.getItem(
-        STORAGE_KEYS.DEDUCTIONS
+        STORAGE_KEYS.DEDUCTIONS,
       );
       const batchesData = await AsyncStorage.getItem(STORAGE_KEYS.BATCHES);
       const pendingData = await AsyncStorage.getItem(STORAGE_KEYS.PENDING_SYNC);
@@ -236,11 +236,11 @@ export default function App() {
     const now = new Date();
     return `BUID${now.getFullYear()}${String(now.getMonth() + 1).padStart(
       2,
-      "0"
+      "0",
     )}${String(now.getDate()).padStart(2, "0")}${String(
-      now.getHours()
+      now.getHours(),
     ).padStart(2, "0")}${String(now.getMinutes()).padStart(2, "0")}${String(
-      now.getSeconds()
+      now.getSeconds(),
     ).padStart(2, "0")}${String(now.getMilliseconds()).padStart(3, "0")}`;
   };
 
@@ -323,7 +323,7 @@ export default function App() {
     };
 
     const updatedCollections = collections.map((c) =>
-      c.BUID === editingCollection.BUID ? updatedCollection : c
+      c.BUID === editingCollection.BUID ? updatedCollection : c,
     );
     setCollections(updatedCollections);
     await saveLocalData(STORAGE_KEYS.COLLECTIONS, updatedCollections);
@@ -386,27 +386,44 @@ export default function App() {
   };
 
   // Toggle batch dispatch status
+  // Toggle batch dispatch status
   const toggleBatchDispatch = async (batchName) => {
-    const updatedBatches = {
-      ...batches,
-      [batchName]: { dispatched: !batches[batchName].dispatched },
-    };
-    setBatches(updatedBatches);
-    await saveLocalData(STORAGE_KEYS.BATCHES, updatedBatches);
-
-    // Add to pending sync
-    const updatedPending = [
-      ...pendingSync,
-      {
-        type: "batch_dispatch",
-        data: {
-          batch: batchName,
-          dispatched: updatedBatches[batchName].dispatched,
+    Alert.alert(
+      "Confirm Dispatch",
+      `Are you sure you want to mark Batch "${batchName}" as dispatched? This action cannot be undone.`,
+      [
+        {
+          text: "Cancel",
+          style: "cancel",
         },
-      },
-    ];
-    setPendingSync(updatedPending);
-    await saveLocalData(STORAGE_KEYS.PENDING_SYNC, updatedPending);
+        {
+          text: "Confirm",
+          style: "destructive",
+          onPress: async () => {
+            const updatedBatches = {
+              ...batches,
+              [batchName]: { dispatched: !batches[batchName].dispatched },
+            };
+            setBatches(updatedBatches);
+            await saveLocalData(STORAGE_KEYS.BATCHES, updatedBatches);
+
+            // Add to pending sync
+            const updatedPending = [
+              ...pendingSync,
+              {
+                type: "batch_dispatch",
+                data: {
+                  batch: batchName,
+                  dispatched: updatedBatches[batchName].dispatched,
+                },
+              },
+            ];
+            setPendingSync(updatedPending);
+            await saveLocalData(STORAGE_KEYS.PENDING_SYNC, updatedPending);
+          },
+        },
+      ],
+    );
   };
 
   // Sync pending data with Google Sheets
@@ -416,9 +433,8 @@ export default function App() {
     if (pendingSync.length === 0) {
       await fetchFromSheets();
       setLoader(false);
-      return};
-
-    
+      return;
+    }
 
     try {
       const response = await fetch(SHEETS_API_URL, {
@@ -640,17 +656,21 @@ export default function App() {
                           />
                         </View>
 
-                       {data.dispatched ? "" : <TouchableOpacity
-                          style={styles.deductionBtn}
-                          onPress={() => {
-                            setSelectedBatch(batch);
-                            setShowDeductionModal(true);
-                          }}
-                        >
-                          <Text style={styles.deductionBtnText}>
-                            Add Deduction
-                          </Text>
-                        </TouchableOpacity>}
+                        {data.dispatched ? (
+                          ""
+                        ) : (
+                          <TouchableOpacity
+                            style={styles.deductionBtn}
+                            onPress={() => {
+                              setSelectedBatch(batch);
+                              setShowDeductionModal(true);
+                            }}
+                          >
+                            <Text style={styles.deductionBtnText}>
+                              Add Deduction
+                            </Text>
+                          </TouchableOpacity>
+                        )}
 
                         {/* Show deductions for this batch */}
                         {deductions
